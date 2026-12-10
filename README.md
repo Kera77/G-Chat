@@ -8,7 +8,7 @@ Könnyű, külső függőség nélküli macOS app (Swift + AppKit + WKWebView), 
 - XcodeGen: `brew install xcodegen`
 
 ## Letöltés
-A legfrissebb verzió a [Releases](https://github.com/Kera77/G-Chat/releases/latest) oldalon, vagy a Wingmate-ben: *Settings › Notifications › Google Chat › Download*.
+A legfrissebb verzió a [Releases](https://github.com/Kera77/G-Chat/releases/latest) oldalon, vagy a Wingmate-ben: *Settings › Chats › Google Chat › Download*.
 
 Új kiadás: `./scripts/release.sh <verzió>` (build, zip, SHA256SUMS.txt, tag, GitHub release).
 
