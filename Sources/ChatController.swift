@@ -74,7 +74,7 @@ final class ChatController: NSObject, NSWindowDelegate, WKNavigationDelegate, WK
     override init() {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .default()  // perzisztens sütik → megmarad a bejelentkezés
-        config.applicationNameForUserAgent = "Version/\(Self.safariVersion) Safari/605.1.15"
+        config.applicationNameForUserAgent = Self.applicationName
         config.mediaTypesRequiringUserActionForPlayback = []
         config.preferences.javaScriptCanOpenWindowsAutomatically = true
         config.userContentController.addUserScript(
@@ -110,6 +110,9 @@ final class ChatController: NSObject, NSWindowDelegate, WKNavigationDelegate, WK
         }
         webView.load(URLRequest(url: Self.homeURL))
     }
+
+    /// A User-Agent vége: pontosan olyan, mint a Safarié (az olvasó ablak is ezt használja).
+    static var applicationName: String { "Version/\(safariVersion) Safari/605.1.15" }
 
     /// Az aktuális Safari verziója; ha nem olvasható, a macOS főverziója (Safari 26 óta együtt léptetnek).
     private static var safariVersion: String {

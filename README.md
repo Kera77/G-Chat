@@ -29,6 +29,7 @@ Link-szabályok öntesztje: `swiftc Sources/Links.swift Tests/main.swift -o /tmp
 | `project.yml` | XcodeGen projekt, Info.plist és entitlementek |
 | `Sources/main.swift` | AppDelegate, menü, értesítés-kattintás, automatikus újratöltés (`backgroundReloadInterval` = 4 óra) |
 | `Sources/ChatController.swift` | WKWebView: User-Agent, felugró ablakok, linkek, letöltés, fájlfeltöltés, kamera/mikrofon, Dock-badge, értesítés-shim |
+| `Sources/Reader.swift` | A Wingmate láthatatlan olvasó ablaka („Wingmate Reader”): ugyanaz a bejelentkezés, nincs értesítés és hang, az olvasottnak jelölést csak a Wingmate engedélyére küldi el |
 | `Sources/Links.swift` | Mely domainek maradnak az appban (Google + SSO), Google link-átirányító kezelése |
 
 ## Működés röviden

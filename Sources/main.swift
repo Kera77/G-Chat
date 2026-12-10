@@ -6,10 +6,13 @@ let backgroundReloadInterval: TimeInterval = 4 * 60 * 60
 
 final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
     var chat: ChatController!
+    /// A Wingmate láthatatlan olvasó ablaka (Reader.swift).
+    var reader: ReaderController!
     private var backgroundSince: Date?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         chat = ChatController()
+        reader = ReaderController(applicationName: ChatController.applicationName)
         NSApp.mainMenu = makeMenu()
         chat.show()
 
@@ -28,6 +31,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         }
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
             self?.chat.reloadIfIdle()
+            self?.reader.reload()
         }
         Timer.scheduledTimer(withTimeInterval: 10 * 60, repeats: true) { [weak self] _ in
             guard let self, let since = self.backgroundSince,
