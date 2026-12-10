@@ -10,7 +10,7 @@ Könnyű, külső függőség nélküli macOS app (Swift + AppKit + WKWebView), 
 ## Letöltés
 A legfrissebb verzió a [Releases](https://github.com/Kera77/G-Chat/releases/latest) oldalon, vagy a Wingmate-ben: *Settings › Chats › Google Chat › Download*.
 
-Új kiadás: `./scripts/release.sh <verzió>` (build, zip, SHA256SUMS.txt, tag, GitHub release).
+Új kiadás: `./scripts/release.sh <verzió>` (verzió, commit, tag, push); a GitHub Actions buildel, a „Dynotch Self-Signed” tanúsítvánnyal aláír (e-mail-cím nélkül), és létrehozza a release-t. Kell hozzá a `SIGNING_CERT_P12` és `SIGNING_CERT_PASSWORD` secret.
 
 ## Build és telepítés
 ```bash

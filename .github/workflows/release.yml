@@ -1,0 +1,78 @@
+name: Release
+
+# A pushed v* tag builds Google Chat, signs it with the stable self-signed certificate
+# (no personal data in it, unlike an Apple Development one) and publishes the GitHub release
+# that Wingmate downloads (Settings › Chats › Google Chat).
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: macos-26
+    env:
+      VERSION: ${{ github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1
+        with:
+          xcode-version: latest-stable
+      - run: brew install xcodegen
+      - name: Normalize version
+        run: echo "VERSION=${VERSION#v}" >> "$GITHUB_ENV"
+
+      - name: Import signing certificate
+        env:
+          CERT_P12: ${{ secrets.SIGNING_CERT_P12 }}
+          CERT_PASSWORD: ${{ secrets.SIGNING_CERT_PASSWORD }}
+        run: |
+          if [[ -z "$CERT_P12" ]]; then
+            echo "::error::SIGNING_CERT_P12 secret missing, not releasing"
+            exit 1
+          fi
+          KEYCHAIN="$RUNNER_TEMP/signing.keychain-db"
+          KEYCHAIN_PASSWORD="$(uuidgen)"
+          echo "$CERT_P12" | base64 --decode > "$RUNNER_TEMP/signing.p12"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security set-keychain-settings -lut 3600 "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security import "$RUNNER_TEMP/signing.p12" -k "$KEYCHAIN" -P "$CERT_PASSWORD" -f pkcs12 -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" > /dev/null
+          rm "$RUNNER_TEMP/signing.p12"
+          # shellcheck disable=SC2046 # one argument per keychain path
+          security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | tr -d '"')
+          IDENTITY_HASH="$(security find-identity -p codesigning "$KEYCHAIN" | awk '/Self-Signed"/ { print $2; exit }')"
+          [[ -n "$IDENTITY_HASH" ]] || { echo "::error::self-signed identity not found after import"; exit 1; }
+          echo "SIGNING_IDENTITY=$IDENTITY_HASH" >> "$GITHUB_ENV"
+          echo "SIGNING_KEYCHAIN=$KEYCHAIN" >> "$GITHUB_ENV"
+
+      - name: Build and sign
+        run: |
+          xcodegen generate
+          xcodebuild -project GoogleChat.xcodeproj -scheme GoogleChat -configuration Release \
+            -derivedDataPath build CODE_SIGNING_ALLOWED=NO -quiet build
+          APP="build/Build/Products/Release/Google Chat.app"
+          codesign --force --deep --options runtime --entitlements Config/GoogleChat.entitlements \
+            --sign "$SIGNING_IDENTITY" --keychain "$SIGNING_KEYCHAIN" "$APP"
+          codesign --verify --deep --strict "$APP"
+          codesign -d -r- "$APP" 2>&1 | grep -q 'identifier "local.gchat.GoogleChat"'
+          # No personal data may ship in the signature (an Apple Development certificate names the Apple ID).
+          if codesign -dvv "$APP" 2>&1 | grep -E '^Authority=' | grep -q '@'; then
+            echo "::error::the signing certificate contains an e-mail address"; exit 1
+          fi
+          [[ "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$APP/Contents/Info.plist")" == "$VERSION" ]] \
+            || { echo "::error::app version is not $VERSION"; exit 1; }
+          mkdir -p out
+          ditto -c -k --keepParent "$APP" "out/Google-Chat-$VERSION.zip"
+          (cd out && shasum -a 256 "Google-Chat-$VERSION.zip" > SHA256SUMS.txt)
+
+      - name: Remove signing keychain
+        if: always()
+        run: security delete-keychain "$RUNNER_TEMP/signing.keychain-db" 2>/dev/null || true
+
+      - name: Publish release
+        run: gh release create "v$VERSION" out/* --title "Google Chat $VERSION" --notes "Google Chat $VERSION"
