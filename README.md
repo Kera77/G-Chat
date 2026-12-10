@@ -1,0 +1,45 @@
+# Google Chat (natív macOS wrapper)
+
+Könnyű, külső függőség nélküli macOS app (Swift + AppKit + WKWebView), ami a https://chat.google.com oldalt futtatja önálló Dock-alkalmazásként, Chrome nélkül.
+
+## Követelmények
+- macOS 14+
+- Xcode (parancssori eszközökkel)
+- XcodeGen: `brew install xcodegen`
+
+## Build és telepítés
+```bash
+./build.sh
+```
+A szkript: `xcodegen generate` → Release build `xcodebuild`-dal (ad-hoc aláírás, App Sandbox) → a `Google Chat.app` bemásolása a `/Applications` mappába (a futó példányt előtte bezárja).
+
+Kézzel:
+```bash
+xcodegen generate
+xcodebuild -project GoogleChat.xcodeproj -scheme GoogleChat -configuration Release -derivedDataPath build build
+ditto "build/Build/Products/Release/Google Chat.app" "/Applications/Google Chat.app"
+```
+
+Ikon újragenerálása (opcionális): `swift scripts/make-icon.swift`
+Link-szabályok öntesztje: `swiftc Sources/Links.swift Tests/main.swift -o /tmp/links_check && /tmp/links_check`
+
+## Felépítés
+| Fájl | Tartalom |
+|---|---|
+| `project.yml` | XcodeGen projekt, Info.plist és entitlementek |
+| `Sources/main.swift` | AppDelegate, menü, értesítés-kattintás, automatikus újratöltés (`backgroundReloadInterval` = 4 óra) |
+| `Sources/ChatController.swift` | WKWebView: User-Agent, felugró ablakok, linkek, letöltés, fájlfeltöltés, kamera/mikrofon, Dock-badge, értesítés-shim |
+| `Sources/Links.swift` | Mely domainek maradnak az appban (Google + SSO), Google link-átirányító kezelése |
+
+## Működés röviden
+- **Bejelentkezés** a perzisztens alapértelmezett adattárban (a sandbox-konténerben) marad meg.
+- **User-Agent:** a WebKit alap UA-ja + `Version/<Safari verzió> Safari/605.1.15`, vagyis pontosan olyan, mint a Safarié.
+- **Linkek:** a google.com, gstatic.com és googleusercontent.com, valamint az SSO-domainek (Microsoft, Okta, OneLogin, Duo, Ping, Auth0, JumpCloud) az appban maradnak; a popupok külön ablakban nyílnak. Minden más kattintott link, és minden, ami a Google link-átirányítóján (`google.com/url?q=`) megy át, az alapértelmezett böngészőben nyílik meg. A főablakban az automatikus átirányítások bármilyen domainre engedélyezettek, így a saját domainű céges ADFS is működik.
+- **Értesítések:** egy JS-shim lecseréli a `window.Notification`-t (és a `showNotification`-t), ami natív értesítést küld. Kattintásra előjön az ablak, és lefut az oldal saját `onclick`-je, ami a beszélgetésre ugrik.
+- **Ablak bezárása** csak elrejti az appot; a Dock-ikonra kattintva visszajön. A Cmd+Q kilép.
+- **Memória:** Cmd+R újratölt. Automatikus újratöltés történik 4 óra háttérben töltött idő után, és alvásból ébredéskor, de csak akkor, ha nincs aktív kamera vagy mikrofon. Ha a WebContent-folyamat összeomlik, az oldal is újratöltődik.
+
+## Megjegyzések
+- Az olvasatlan-szám a Chat `navigator.setAppBadge()` hívásából jön, mert a Chat nem írja be az ablak címébe. Ha a macOS nem engedélyezi az app értesítéseit, a Dock nem mutatja a rendszerjelvényt; ilyenkor az app maga rajzolja a számot az ikonra (`Sources/DockBadge.swift`).
+- Ad-hoc aláírás: egy újrabuild után a macOS újra kérheti a kamera-, mikrofon- és értesítési engedélyt.
+- A sütik itt vannak: `~/Library/Containers/local.gchat.GoogleChat/`. Ha ezt a mappát törlöd, kijelentkezel.

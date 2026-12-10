@@ -1,0 +1,336 @@
+import AppKit
+import WebKit
+import UserNotifications
+import os
+
+let log = Logger(subsystem: "local.gchat", category: "app")
+
+/// A web Notification API-t natív értesítésre cserélő shim (a WKWebView nem támogatja a web értesítéseket).
+private let notificationShim = #"""
+(() => {
+  const h = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.gchatNotify;
+  if (!h) return;
+  const live = new Map();
+  class GChatNotification extends EventTarget {
+    constructor(title, opts = {}) {
+      super();
+      this.title = String(title); this.body = String(opts.body || ''); this.tag = String(opts.tag || '');
+      this.data = opts.data; this.icon = opts.icon || '';
+      this.onclick = this.onclose = this.onshow = this.onerror = null;
+      this._id = this.tag || ('n' + Date.now() + Math.random().toString(36).slice(2));
+      live.set(this._id, this);
+      if (live.size > 200) live.delete(live.keys().next().value);
+      h.postMessage({ type: 'show', id: this._id, title: this.title, body: this.body });
+    }
+    close() { live.delete(this._id); h.postMessage({ type: 'close', id: this._id }); }
+    static get permission() { return 'granted'; }
+    static requestPermission(cb) { if (cb) cb('granted'); return Promise.resolve('granted'); }
+  }
+  GChatNotification.maxActions = 0;
+  window.Notification = GChatNotification;
+  window.__gchatNotifClick = (id) => {
+    const n = live.get(id);
+    if (!n) return;
+    live.delete(id);
+    const e = new Event('click');
+    n.dispatchEvent(e);
+    if (typeof n.onclick === 'function') n.onclick(e);
+  };
+  if (window.ServiceWorkerRegistration) {
+    ServiceWorkerRegistration.prototype.showNotification = function (title, opts) {
+      new GChatNotification(title, opts); return Promise.resolve();
+    };
+    ServiceWorkerRegistration.prototype.getNotifications = function () { return Promise.resolve([]); };
+  }
+  // Badging API: a Chat így jelzi az olvasatlanokat egy telepített web appban (mint a Safari "Add to Dock").
+  navigator.setAppBadge = (n) => { h.postMessage({ type: 'badge', id: '', count: n === undefined ? -1 : Number(n) || 0 }); return Promise.resolve(); };
+  navigator.clearAppBadge = () => { h.postMessage({ type: 'badge', id: '', count: 0 }); return Promise.resolve(); };
+  const mm = window.matchMedia.bind(window);
+  window.matchMedia = (q) => /display-mode:\s*standalone/.test(String(q)) ? mm('all') : mm(q);
+  const perms = navigator.permissions;
+  if (perms && perms.query) {
+    const q = perms.query.bind(perms);
+    perms.query = (d) => (d && d.name === 'notifications')
+      ? Promise.resolve({ state: 'granted', status: 'granted', onchange: null,
+                          addEventListener() {}, removeEventListener() {} })
+      : q(d);
+  }
+})();
+"""#
+
+final class ChatController: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate,
+                            WKScriptMessageHandler, WKDownloadDelegate {
+    static let homeURL = URL(string: "https://chat.google.com/")!
+
+    let window: NSWindow
+    let webView: WKWebView
+    private var popups: [NSWindow] = []
+    private var notificationFrames: [String: WKFrameInfo] = [:]
+    private var downloadDestinations: [ObjectIdentifier: URL] = [:]
+    private var titleObservation: NSKeyValueObservation?
+    /// Ha az oldal a Badging API-t használja, az a pontos szám; a címből olvasás csak tartalék.
+    private var usesAppBadge = false
+
+    override init() {
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .default()  // perzisztens sütik → megmarad a bejelentkezés
+        config.applicationNameForUserAgent = "Version/\(Self.safariVersion) Safari/605.1.15"
+        config.mediaTypesRequiringUserActionForPlayback = []
+        config.preferences.javaScriptCanOpenWindowsAutomatically = true
+        config.userContentController.addUserScript(
+            WKUserScript(source: notificationShim, injectionTime: .atDocumentStart, forMainFrameOnly: false))
+
+        webView = WKWebView(frame: .zero, configuration: config)
+        webView.allowsBackForwardNavigationGestures = true
+        webView.allowsMagnification = true
+
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 800),
+                          styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                          backing: .buffered, defer: false)
+        window.title = "Google Chat"
+        window.isReleasedWhenClosed = false
+        window.contentView = webView
+        window.center()
+        window.setFrameAutosaveName("GoogleChatMain")
+
+        super.init()
+
+        // A user content controller erősen tartja a handlert; az app teljes élettartamára él, ez rendben van.
+        config.userContentController.add(self, name: "gchatNotify")
+        webView.navigationDelegate = self
+        webView.uiDelegate = self
+        window.delegate = self
+
+        // Az ablak címe az oldalé, mint a Safari web appnál (a Wingmate cím alapján találja meg az ablakot).
+        titleObservation = webView.observe(\.title, options: [.initial, .new]) { [weak self] wv, _ in
+            guard let self else { return }
+            let title = wv.title ?? ""
+            self.window.title = title.isEmpty ? "Google Chat" : title
+            if !self.usesAppBadge { DockBadge.set(Self.unreadCount(in: title)) }
+        }
+        webView.load(URLRequest(url: Self.homeURL))
+    }
+
+    /// Az aktuális Safari verziója; ha nem olvasható, a macOS főverziója (Safari 26 óta együtt léptetnek).
+    private static var safariVersion: String {
+        if let v = Bundle(path: "/Applications/Safari.app")?.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
+            return v
+        }
+        return "\(ProcessInfo.processInfo.operatingSystemVersion.majorVersion).0"
+    }
+
+    /// "(3) Chat" / "Chat (12)" / "(99+)" → "3" / "12" / "99+"; ha nincs szám, nil.
+    static func unreadCount(in title: String) -> String? {
+        guard let r = title.range(of: #"\((\d+\+?)\)"#, options: .regularExpression) else { return nil }
+        let n = String(title[r].dropFirst().dropLast())
+        return n.hasPrefix("0") ? nil : n
+    }
+
+    // MARK: Ablak, menüakciók
+
+    @objc func show() {
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    var inCall: Bool {
+        webView.cameraCaptureState != .none || webView.microphoneCaptureState != .none
+    }
+
+    @objc func reload() {
+        if webView.url == nil { webView.load(URLRequest(url: Self.homeURL)) } else { webView.reload() }
+    }
+
+    /// Újratölt, ha nincs aktív hívás / kamera / mikrofon. Visszaadja, hogy történt-e újratöltés.
+    @discardableResult func reloadIfIdle() -> Bool {
+        guard !inCall else { return false }
+        reload()
+        return true
+    }
+
+    @objc func zoomIn() { webView.pageZoom = min(webView.pageZoom + 0.1, 3) }
+    @objc func zoomOut() { webView.pageZoom = max(webView.pageZoom - 0.1, 0.5) }
+    @objc func resetZoom() { webView.pageZoom = 1 }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        guard sender === window else { return true }
+        window.orderOut(nil)  // a fő ablak bezárása csak elrejt
+        return false
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        guard let w = notification.object as? NSWindow, w !== window else { return }
+        (w.contentView as? WKWebView)?.stopLoading()
+        popups.removeAll { $0 === w }
+    }
+
+    // MARK: Értesítések
+
+    func userContentController(_ ucc: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard let body = message.body as? [String: Any], let id = body["id"] as? String,
+              let type = body["type"] as? String else { return }
+        let center = UNUserNotificationCenter.current()
+        if type == "badge" {
+            let count = body["count"] as? Int ?? 0
+            usesAppBadge = true
+            DockBadge.set(count < 0 ? "•" : (count == 0 ? nil : "\(count)"))
+            return
+        }
+        if type == "close" {
+            center.removeDeliveredNotifications(withIdentifiers: [id])
+            notificationFrames[id] = nil
+            return
+        }
+        let content = UNMutableNotificationContent()
+        content.title = body["title"] as? String ?? "Google Chat"
+        content.body = body["body"] as? String ?? ""
+        content.sound = .default
+        if notificationFrames.count > 200 { notificationFrames.removeAll() }
+        notificationFrames[id] = message.frameInfo
+        center.add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
+    }
+
+    func notificationClicked(id: String) {
+        guard let literal = try? String(data: JSONEncoder().encode(id), encoding: .utf8) else { return }
+        let js = "window.__gchatNotifClick && window.__gchatNotifClick(\(literal))"
+        webView.evaluateJavaScript(js, in: notificationFrames.removeValue(forKey: id), in: .page)
+    }
+
+    // MARK: Navigáció
+
+    private func openExternally(_ url: URL) {
+        NSWorkspace.shared.open(url)
+    }
+
+    func webView(_ wv: WKWebView, decidePolicyFor action: WKNavigationAction,
+                 decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        if action.shouldPerformDownload { return decisionHandler(.download) }
+        guard action.targetFrame?.isMainFrame ?? true, let url = action.request.url else {
+            return decisionHandler(.allow)
+        }
+        if !Links.isWeb(url), !["about", "blob", "data"].contains(url.scheme?.lowercased() ?? "") {
+            openExternally(url)  // mailto:, tel:, zoommtg: stb.
+            return decisionHandler(.cancel)
+        }
+        if let target = Links.redirectTarget(url) {
+            openExternally(target)
+            if wv !== webView, wv.backForwardList.currentItem == nil { wv.window?.close() }
+            return decisionHandler(.cancel)
+        }
+        // A fő ablakban csak a kattintott külső link megy ki; az SSO-átirányítások (bármely domain) maradnak.
+        if wv === webView, action.navigationType == .linkActivated, !Links.isInApp(url) {
+            openExternally(url)
+            return decisionHandler(.cancel)
+        }
+        decisionHandler(.allow)
+    }
+
+    func webView(_ wv: WKWebView, decidePolicyFor response: WKNavigationResponse,
+                 decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
+        let disposition = (response.response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Disposition") ?? ""
+        if disposition.lowercased().hasPrefix("attachment") || !response.canShowMIMEType {
+            return decisionHandler(.download)
+        }
+        decisionHandler(.allow)
+    }
+
+    func webView(_ wv: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
+        download.delegate = self
+    }
+
+    func webView(_ wv: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
+        download.delegate = self
+    }
+
+    func webViewWebContentProcessDidTerminate(_ wv: WKWebView) {
+        wv.reload()
+    }
+
+    // MARK: Felugró ablakok (window.open, target=_blank)
+
+    func webView(_ wv: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
+                 for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+        if let url = action.request.url {
+            if let target = Links.redirectTarget(url) { openExternally(target); return nil }
+            if Links.isWeb(url), !Links.isInApp(url) { openExternally(url); return nil }
+        }
+        let popup = WKWebView(frame: .zero, configuration: configuration)
+        popup.navigationDelegate = self
+        popup.uiDelegate = self
+        let size = NSSize(width: windowFeatures.width?.doubleValue ?? 600,
+                          height: windowFeatures.height?.doubleValue ?? 720)
+        let w = NSWindow(contentRect: NSRect(origin: .zero, size: size),
+                         styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                         backing: .buffered, defer: false)
+        w.isReleasedWhenClosed = false
+        w.contentView = popup
+        w.delegate = self
+        w.title = "Google Chat"
+        w.center()
+        w.makeKeyAndOrderFront(nil)
+        popups.append(w)
+        return popup
+    }
+
+    func webViewDidClose(_ wv: WKWebView) {
+        if wv !== webView { wv.window?.close() }
+    }
+
+    // MARK: Fájlfeltöltés
+
+    func webView(_ wv: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters,
+                 initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping ([URL]?) -> Void) {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = parameters.allowsDirectories
+        panel.allowsMultipleSelection = parameters.allowsMultipleSelection
+        if let w = wv.window {
+            panel.beginSheetModal(for: w) { completionHandler($0 == .OK ? panel.urls : nil) }
+        } else {
+            completionHandler(panel.runModal() == .OK ? panel.urls : nil)
+        }
+    }
+
+    // MARK: Kamera / mikrofon
+
+    func webView(_ wv: WKWebView, requestMediaCapturePermissionFor origin: WKSecurityOrigin,
+                 initiatedByFrame frame: WKFrameInfo, type: WKMediaCaptureType,
+                 decisionHandler: @escaping (WKPermissionDecision) -> Void) {
+        // Google-oldalaknak megadjuk; a rendszer TCC-ablaka első alkalommal így is rákérdez.
+        let trusted = origin.protocol == "https"
+            && URL(string: "https://\(origin.host)").map { Links.matches($0, Links.internalDomains) } == true
+        decisionHandler(trusted ? .grant : .prompt)
+    }
+
+    // MARK: Letöltés
+
+    func download(_ download: WKDownload, decideDestinationUsing response: URLResponse,
+                  suggestedFilename: String, completionHandler: @escaping (URL?) -> Void) {
+        let dir = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0]
+        var name = (suggestedFilename as NSString).lastPathComponent  // ne lehessen kilépni a mappából
+        if name.isEmpty || name.hasPrefix(".") { name = "letoltes" + name }
+        let base = (name as NSString).deletingPathExtension, ext = (name as NSString).pathExtension
+        var dest = dir.appendingPathComponent(name)
+        var i = 1
+        while FileManager.default.fileExists(atPath: dest.path) {
+            dest = dir.appendingPathComponent(ext.isEmpty ? "\(base) (\(i))" : "\(base) (\(i)).\(ext)")
+            i += 1
+        }
+        downloadDestinations[ObjectIdentifier(download)] = dest
+        completionHandler(dest)
+    }
+
+    func downloadDidFinish(_ download: WKDownload) {
+        guard let dest = downloadDestinations.removeValue(forKey: ObjectIdentifier(download)) else { return }
+        let content = UNMutableNotificationContent()
+        content.title = "Letöltés kész"
+        content.body = dest.lastPathComponent
+        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
+    }
+
+    func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
+        downloadDestinations[ObjectIdentifier(download)] = nil
+        NSSound.beep()
+    }
+}
