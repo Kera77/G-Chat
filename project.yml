@@ -14,7 +14,7 @@ targets:
       properties:
         CFBundleDisplayName: Google Chat
         CFBundleShortVersionString: "1.1"
-        CFBundleVersion: "2"
+        CFBundleVersion: "3"
         LSApplicationCategoryType: public.app-category.social-networking
         NSPrincipalClass: NSApplication
         NSCameraUsageDescription: A Google Chat huddle-hívásokhoz kameraelérés szükséges.
