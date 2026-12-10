@@ -248,11 +248,12 @@ final class ChatController: NSObject, NSWindowDelegate, WKNavigationDelegate, WK
         }
         if !Links.isWeb(url), !["about", "blob", "data"].contains(url.scheme?.lowercased() ?? "") {
             openExternally(url)  // mailto:, tel:, zoommtg: stb.
+            closeIfEmptyPopup(wv)
             return decisionHandler(.cancel)
         }
         if let target = Links.redirectTarget(url) {
             openExternally(target)
-            if wv !== webView, wv.backForwardList.currentItem == nil { wv.window?.close() }
+            closeIfEmptyPopup(wv)
             return decisionHandler(.cancel)
         }
         // A fő ablakban csak a kattintott külső link megy ki; az SSO-átirányítások (bármely domain) maradnak.
@@ -274,10 +275,26 @@ final class ChatController: NSObject, NSWindowDelegate, WKNavigationDelegate, WK
 
     func webView(_ wv: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
         download.delegate = self
+        closeIfEmptyPopup(wv)
     }
 
     func webView(_ wv: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
         download.delegate = self
+        closeIfEmptyPopup(wv)
+    }
+
+    /// A felugró ablak csak akkor jelenik meg, ha tényleg oldal tölt be benne (letöltésnél soha).
+    func webView(_ wv: WKWebView, didCommit navigation: WKNavigation!) {
+        if wv !== webView, let w = wv.window, !w.isVisible { w.makeKeyAndOrderFront(nil) }
+    }
+
+    func webView(_ wv: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        closeIfEmptyPopup(wv)
+    }
+
+    /// Letöltés vagy kifelé nyitott link után az üres felugró ablak bezárul.
+    private func closeIfEmptyPopup(_ wv: WKWebView) {
+        if wv !== webView, wv.backForwardList.currentItem == nil { wv.window?.close() }
     }
 
     func webViewWebContentProcessDidTerminate(_ wv: WKWebView) {
@@ -305,7 +322,10 @@ final class ChatController: NSObject, NSWindowDelegate, WKNavigationDelegate, WK
         w.delegate = self
         w.title = "Google Chat"
         w.center()
-        w.makeKeyAndOrderFront(nil)
+        // Üres (szkriptből írt) ablak azonnal látszik; URL-esnél a didCommit mutatja meg.
+        if action.request.url.map({ $0.absoluteString.isEmpty || $0.scheme == "about" }) ?? true {
+            w.makeKeyAndOrderFront(nil)
+        }
         popups.append(w)
         return popup
     }

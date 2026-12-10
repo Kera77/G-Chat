@@ -176,7 +176,7 @@ final class ReaderController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
         webView.navigationDelegate = self
         webView.uiDelegate = self
         panel.orderFrontRegardless()
-        // Képek és videók nélkül: a Wingmate csak szöveget olvas, a dekódolt képek csak memóriát foglalnak.
+        // Képek, videók és webfontok nélkül: a Wingmate csak szöveget olvas, a dekódolt képek csak memóriát foglalnak.
         WKContentRuleListStore.default().compileContentRuleList(
             forIdentifier: "ReaderNoImages", encodedContentRuleList: Self.noImages) { [weak self] list, error in
             guard let self else { return }
@@ -186,7 +186,7 @@ final class ReaderController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
         }
     }
 
-    private static let noImages = #"[{"trigger":{"url-filter":".*","resource-type":["image","media"]},"action":{"type":"block"}}]"#
+    private static let noImages = #"[{"trigger":{"url-filter":".*","resource-type":["image","media","font"]},"action":{"type":"block"}}]"#
 
     func reload() {
         if webView.url == nil { webView.load(URLRequest(url: ChatController.homeURL)) } else { webView.reload() }
