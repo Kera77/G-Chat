@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		0664F31C87B87D5C9B712032 /* Settings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 96996513FCAEB384945BC175 /* Settings.swift */; };
 		1EAEEF580BBC87A1C5440DE9 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 67ACFE0DDF1B7E9BA298AAE9 /* Assets.xcassets */; };
 		2E3CD3FC5439910122F6BE58 /* Reader.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0A60DB4A9FA436C8013CC6BF /* Reader.swift */; };
 		41184BAC30C122C46FA04317 /* DockBadge.swift in Sources */ = {isa = PBXBuildFile; fileRef = AE65BCB173A2A1529F2995D2 /* DockBadge.swift */; };
@@ -19,6 +20,7 @@
 		0A60DB4A9FA436C8013CC6BF /* Reader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Reader.swift; sourceTree = "<group>"; };
 		67ACFE0DDF1B7E9BA298AAE9 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		799C111ABCD79C195A150F23 /* main.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = main.swift; sourceTree = "<group>"; };
+		96996513FCAEB384945BC175 /* Settings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Settings.swift; sourceTree = "<group>"; };
 		9CD30F913B0A3BDA3C5E6F06 /* GoogleChat.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = GoogleChat.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		A1700BBBD2A19F246FC1BE19 /* ChatController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatController.swift; sourceTree = "<group>"; };
 		AE65BCB173A2A1529F2995D2 /* DockBadge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DockBadge.swift; sourceTree = "<group>"; };
@@ -51,6 +53,7 @@
 				E4D80F751C5083E66B664517 /* Links.swift */,
 				799C111ABCD79C195A150F23 /* main.swift */,
 				0A60DB4A9FA436C8013CC6BF /* Reader.swift */,
+				96996513FCAEB384945BC175 /* Settings.swift */,
 			);
 			path = Sources;
 			sourceTree = "<group>";
@@ -138,6 +141,7 @@
 				41184BAC30C122C46FA04317 /* DockBadge.swift in Sources */,
 				839399B68800F0DEBF1764C0 /* Links.swift in Sources */,
 				2E3CD3FC5439910122F6BE58 /* Reader.swift in Sources */,
+				0664F31C87B87D5C9B712032 /* Settings.swift in Sources */,
 				6422DD8BE43EEFC862B3D35F /* main.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

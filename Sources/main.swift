@@ -8,11 +8,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     var chat: ChatController!
     /// A Wingmate láthatatlan olvasó ablaka (Reader.swift).
     var reader: ReaderController!
+    var settings: SettingsWindowController!
     private var backgroundSince: Date?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         chat = ChatController()
         reader = ReaderController(applicationName: ChatController.applicationName)
+        settings = SettingsWindowController(chat: chat)
         NSApp.mainMenu = makeMenu()
         chat.show()
 
@@ -97,6 +99,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
         _ = submenu("Google Chat", [
             item("A Google Chat névjegye", #selector(NSApplication.orderFrontStandardAboutPanel(_:))),
+            .separator(),
+            item("Beállítások…", #selector(SettingsWindowController.show), ",", target: settings),
             .separator(),
             item("Google Chat elrejtése", #selector(NSApplication.hide(_:)), "h"),
             item("Egyebek elrejtése", #selector(NSApplication.hideOtherApplications(_:)), "h", [.command, .option]),

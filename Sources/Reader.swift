@@ -6,7 +6,8 @@ import WebKit
 /// - az olvasottnak jelölő hívások (`/u/0/api/mark_group_readstate` és társai) nem mennek ki, csak a „Wingmate allow read” gomb után
 ///   8 mp-ig; a gomb az aktuális beszélgetés utoljára visszatartott hívását is elküldi;
 /// - ha volt visszatartott hívás, a Kezdőlapon 10 mp nyugalom után újratölt, hogy a lista a Google
-///   szerinti olvasatlanokat mutassa.
+///   szerinti olvasatlanokat mutassa;
+/// - memória miatt óránként újratölt, ha legalább 5 perce a Kezdőlapon áll.
 private let readerScript = #"""
 (() => {
   let root = window;
@@ -112,12 +113,17 @@ private let readerScript = #"""
 
   let lastPath = where();
   let since = Date.now();
+  const loadedAt = Date.now();
   setInterval(() => {
     const path = where();
     if (path !== lastPath) { lastPath = path; since = Date.now(); }
     if (wm.dirty && /\/home$/.test(path) && Date.now() - since > 10000 && !allowed()) {
       wm.dirty = false;
       log('reload after held reads');
+      location.reload();
+    } else if (/\/home$/.test(path) && Date.now() - since > 300000 && Date.now() - loadedAt > 3600000 && !allowed()) {
+      // A Google Chat oldal memóriája órák alatt GB-okra hízik; nyugalomban óránként friss lappal indul.
+      log('hourly reload');
       location.reload();
     }
   }, 2000);
@@ -170,8 +176,17 @@ final class ReaderController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
         webView.navigationDelegate = self
         webView.uiDelegate = self
         panel.orderFrontRegardless()
-        webView.load(URLRequest(url: ChatController.homeURL))
+        // Képek és videók nélkül: a Wingmate csak szöveget olvas, a dekódolt képek csak memóriát foglalnak.
+        WKContentRuleListStore.default().compileContentRuleList(
+            forIdentifier: "ReaderNoImages", encodedContentRuleList: Self.noImages) { [weak self] list, error in
+            guard let self else { return }
+            if let list { self.webView.configuration.userContentController.add(list) }
+            else { log.error("reader rule list: \(String(describing: error), privacy: .public)") }
+            self.webView.load(URLRequest(url: ChatController.homeURL))
+        }
     }
+
+    private static let noImages = #"[{"trigger":{"url-filter":".*","resource-type":["image","media"]},"action":{"type":"block"}}]"#
 
     func reload() {
         if webView.url == nil { webView.load(URLRequest(url: ChatController.homeURL)) } else { webView.reload() }

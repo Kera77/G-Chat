@@ -58,6 +58,32 @@ private let notificationShim = #"""
 })();
 """#
 
+/// Küldéskor ugró beszélgetés javítása (Beállítások → kapcsolható). Küldés után kb. 0,4 mp-cel, amikor a „Küldés…”
+/// blokk véglegessé válik, WebKitben a lista egy üzenetnyit visszagörget, pedig a tartalom magassága nem változott.
+/// Ha a lista az alján állt, és felhasználói mozdulat nélkül, változatlan magasság mellett mozdulna el, visszatesszük
+/// az aljára (a scroll esemény a kirajzolás előtt fut, így nem látszik). A `jsname` a Google oldalához kötött.
+private let sendJumpFix = #"""
+(() => {
+  if (window.__gchatFixJumpInstalled) return;
+  window.__gchatFixJumpInstalled = true;
+  let input = 0;
+  const mark = (e) => { if (!(e.type === 'keydown' && e.target.closest && e.target.closest('[role=textbox]'))) input = Date.now(); };
+  for (const t of ['wheel', 'touchstart', 'mousedown', 'keydown']) addEventListener(t, mark, { capture: true, passive: true });
+  const state = new WeakMap();
+  addEventListener('scroll', (e) => {
+    const el = e.target;
+    if (!(el instanceof Element) || !el.matches('[jsname="iyUusd"]')) return;
+    const prev = state.get(el);
+    const now = { h: el.scrollHeight, bottom: el.scrollTop + el.clientHeight >= el.scrollHeight - 2 };
+    if (window.__gchatFixJump && prev && prev.bottom && !now.bottom && now.h === prev.h && Date.now() - input > 600) {
+      el.scrollTop = el.scrollHeight;
+      return;
+    }
+    state.set(el, now);
+  }, true);
+})();
+"""#
+
 final class ChatController: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate,
                             WKScriptMessageHandler, WKDownloadDelegate {
     static let homeURL = URL(string: "https://chat.google.com/")!
@@ -77,9 +103,6 @@ final class ChatController: NSObject, NSWindowDelegate, WKNavigationDelegate, WK
         config.applicationNameForUserAgent = Self.applicationName
         config.mediaTypesRequiringUserActionForPlayback = []
         config.preferences.javaScriptCanOpenWindowsAutomatically = true
-        config.userContentController.addUserScript(
-            WKUserScript(source: notificationShim, injectionTime: .atDocumentStart, forMainFrameOnly: false))
-
         webView = WKWebView(frame: .zero, configuration: config)
         webView.allowsBackForwardNavigationGestures = true
         webView.allowsMagnification = true
@@ -100,6 +123,7 @@ final class ChatController: NSObject, NSWindowDelegate, WKNavigationDelegate, WK
         webView.navigationDelegate = self
         webView.uiDelegate = self
         window.delegate = self
+        applyPageFixes()
 
         // Az ablak címe az oldalé, mint a Safari web appnál (a Wingmate cím alapján találja meg az ablakot).
         titleObservation = webView.observe(\.title, options: [.initial, .new]) { [weak self] wv, _ in
@@ -127,6 +151,16 @@ final class ChatController: NSObject, NSWindowDelegate, WKNavigationDelegate, WK
         guard let r = title.range(of: #"\((\d+\+?)\)"#, options: .regularExpression) else { return nil }
         let n = String(title[r].dropFirst().dropLast())
         return n.hasPrefix("0") ? nil : n
+    }
+
+    /// Felhasználói szkriptek a beállítások szerint; a betöltött oldalon azonnal is be-/kikapcsolja a javítást.
+    func applyPageFixes() {
+        let ucc = webView.configuration.userContentController
+        ucc.removeAllUserScripts()
+        ucc.addUserScript(WKUserScript(source: notificationShim, injectionTime: .atDocumentStart, forMainFrameOnly: false))
+        let flag = "window.__gchatFixJump = \(Settings.fixSendJump);"
+        ucc.addUserScript(WKUserScript(source: flag + sendJumpFix, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        webView.evaluateJavaScript(flag + sendJumpFix, in: nil, in: .page)
     }
 
     // MARK: Ablak, menüakciók

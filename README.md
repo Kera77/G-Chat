@@ -7,6 +7,11 @@ Könnyű, külső függőség nélküli macOS app (Swift + AppKit + WKWebView), 
 - Xcode (parancssori eszközökkel)
 - XcodeGen: `brew install xcodegen`
 
+## Letöltés
+A legfrissebb verzió a [Releases](https://github.com/Kera77/G-Chat/releases/latest) oldalon, vagy a Wingmate-ben: *Settings › Notifications › Google Chat › Download*.
+
+Új kiadás: `./scripts/release.sh <verzió>` (build, zip, SHA256SUMS.txt, tag, GitHub release).
+
 ## Build és telepítés
 ```bash
 ./build.sh
@@ -29,7 +34,8 @@ Link-szabályok öntesztje: `swiftc Sources/Links.swift Tests/main.swift -o /tmp
 | `project.yml` | XcodeGen projekt, Info.plist és entitlementek |
 | `Sources/main.swift` | AppDelegate, menü, értesítés-kattintás, automatikus újratöltés (`backgroundReloadInterval` = 4 óra) |
 | `Sources/ChatController.swift` | WKWebView: User-Agent, felugró ablakok, linkek, letöltés, fájlfeltöltés, kamera/mikrofon, Dock-badge, értesítés-shim |
-| `Sources/Reader.swift` | A Wingmate láthatatlan olvasó ablaka („Wingmate Reader”): ugyanaz a bejelentkezés, nincs értesítés és hang, az olvasottnak jelölést csak a Wingmate engedélyére küldi el |
+| `Sources/Reader.swift` | A Wingmate láthatatlan olvasó ablaka („Wingmate Reader”): ugyanaz a bejelentkezés, nincs értesítés és hang, az olvasottnak jelölést csak a Wingmate engedélyére küldi el; képeket nem tölt be, és memória miatt óránként újratölt |
+| `Sources/Settings.swift` | Beállítások ablak (Cmd+,): a küldéskori ugrás javításának kapcsolója |
 | `Sources/Links.swift` | Mely domainek maradnak az appban (Google + SSO), Google link-átirányító kezelése |
 
 ## Működés röviden
