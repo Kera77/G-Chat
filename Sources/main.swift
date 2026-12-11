@@ -36,12 +36,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             self?.chat.reloadIfIdle()
             self?.reader.reload()
         }
-        // Memóriaszűkében a láthatatlan olvasó azonnal, a főablak csak háttérben és hívás nélkül töltődik újra.
+        // Memóriaszűkében a láthatatlan olvasó azonnal, a főablak csak nem látható állapotban és hívás nélkül töltődik újra;
+        // ha látszik, csak egy sáv jelez újraindítás gombbal.
         let pressure = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
         pressure.setEventHandler { [weak self] in
             guard let self else { return }
             self.reader.reload()
-            if !NSApp.isActive { self.chat.reloadIfIdle() }
+            if self.chat.onScreen { self.chat.showMemoryBanner() } else { self.chat.reloadIfIdle() }
         }
         pressure.resume()
         memoryPressure = pressure

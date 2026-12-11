@@ -117,6 +117,8 @@ final class ChatController: NSObject, NSWindowDelegate, WKNavigationDelegate, WK
 
     let window: NSWindow
     let webView: ChatWebView
+    /// Vékony sáv az ablak tetején: magas memóriahasználat, újraindítás gombbal (látható ablakot nem töltünk újra magától).
+    private let memoryBanner: NSStackView
     private var popups: [NSWindow] = []
     private var notificationFrames: [String: WKFrameInfo] = [:]
     private var downloadDestinations: [ObjectIdentifier: URL] = [:]
@@ -142,7 +144,21 @@ final class ChatController: NSObject, NSWindowDelegate, WKNavigationDelegate, WK
                           backing: .buffered, defer: false)
         window.title = "Google Chat"
         window.isReleasedWhenClosed = false
-        window.contentView = webView
+        let label = NSTextField(labelWithString: "Magas memóriahasználat")
+        label.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        let restart = NSButton(title: "Újraindítás", target: nil, action: #selector(reload))
+        restart.controlSize = .small
+        restart.bezelStyle = .rounded
+        memoryBanner = NSStackView(views: [label, restart])
+        memoryBanner.edgeInsets = NSEdgeInsets(top: 2, left: 10, bottom: 2, right: 10)
+        memoryBanner.wantsLayer = true
+        memoryBanner.layer?.backgroundColor = NSColor.systemYellow.withAlphaComponent(0.25).cgColor
+        memoryBanner.isHidden = true
+        let content = NSStackView(views: [memoryBanner, webView])
+        content.orientation = .vertical
+        content.alignment = .width
+        content.spacing = 0
+        window.contentView = content
         window.center()
         window.setFrameAutosaveName("GoogleChatMain")
 
@@ -153,6 +169,7 @@ final class ChatController: NSObject, NSWindowDelegate, WKNavigationDelegate, WK
         webView.navigationDelegate = self
         webView.uiDelegate = self
         window.delegate = self
+        restart.target = self
         webView.onContextMenu = { [weak self] in self?.addImageItems(to: $0) }
         applyPageFixes()
 
@@ -208,13 +225,19 @@ final class ChatController: NSObject, NSWindowDelegate, WKNavigationDelegate, WK
         webView.cameraCaptureState != .none || webView.microphoneCaptureState != .none
     }
 
+    /// Az ablak (akár részben) látszik a képernyőn, fókusztól függetlenül.
+    var onScreen: Bool { window.occlusionState.contains(.visible) }
+
+    func showMemoryBanner() { memoryBanner.isHidden = false }
+
     @objc func reload() {
+        memoryBanner.isHidden = true
         if webView.url == nil { webView.load(URLRequest(url: Self.homeURL)) } else { webView.reload() }
     }
 
-    /// Újratölt, ha nincs aktív hívás / kamera / mikrofon. Visszaadja, hogy történt-e újratöltés.
+    /// Újratölt, ha az ablak nem látszik és nincs aktív hívás / kamera / mikrofon. Visszaadja, hogy történt-e újratöltés.
     @discardableResult func reloadIfIdle() -> Bool {
-        guard !inCall else { return false }
+        guard !inCall, !onScreen else { return false }
         reload()
         return true
     }
