@@ -95,6 +95,13 @@ addEventListener('contextmenu', (e) => {
 }, true);
 """#
 
+/// Az oldalsáv sorai `content-visibility: auto`-k; mappa nyitása/csukása után a WebKit nem számolja újra, melyik
+/// látszik, így üresek maradnak, amíg az egér rájuk nem megy. A sorokon kikapcsoljuk. A `jsname` a Google oldalához kötött.
+private let sidebarRowsFix = #"""
+document.documentElement.appendChild(document.createElement('style')).textContent =
+  '[jsname="CmABtb"] { content-visibility: visible !important; }';
+"""#
+
 /// WKWebView, amely megnyitás előtt átadja a jobbklikk-menüt a vezérlőnek.
 final class ChatWebView: WKWebView {
     var onContextMenu: ((NSMenu) -> Void)?
@@ -183,6 +190,7 @@ final class ChatController: NSObject, NSWindowDelegate, WKNavigationDelegate, WK
         ucc.removeAllUserScripts()
         ucc.addUserScript(WKUserScript(source: notificationShim, injectionTime: .atDocumentStart, forMainFrameOnly: false))
         ucc.addUserScript(WKUserScript(source: contextImageProbe, injectionTime: .atDocumentStart, forMainFrameOnly: false))
+        ucc.addUserScript(WKUserScript(source: sidebarRowsFix, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         let flag = "window.__gchatFixJump = \(Settings.fixSendJump);"
         ucc.addUserScript(WKUserScript(source: flag + sendJumpFix, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         webView.evaluateJavaScript(flag + sendJumpFix, in: nil, in: .page)
