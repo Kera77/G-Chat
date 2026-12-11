@@ -3,6 +3,8 @@ import UserNotifications
 
 /// Ennyi idő háttérben töltés után az oldal újratöltődik (memória felszabadítása), ha nincs aktív hívás.
 let backgroundReloadInterval: TimeInterval = 4 * 60 * 60
+/// E fölött (MB) a G-Chat memóriája magasnak számít: háttérben újratölt, látható ablakban jelzést mutat.
+let highMemoryMB: UInt64 = 3072
 
 final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
     var chat: ChatController!
@@ -36,16 +38,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             self?.chat.reloadIfIdle()
             self?.reader.reload()
         }
-        // Memóriaszűkében a láthatatlan olvasó azonnal, a főablak csak nem látható állapotban és hívás nélkül töltődik újra;
-        // ha látszik, csak egy sáv jelez újraindítás gombbal.
+        // Memóriaszűkében a láthatatlan olvasó azonnal, a főablak csak nem látható állapotban és hívás nélkül töltődik újra.
         let pressure = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
         pressure.setEventHandler { [weak self] in
             guard let self else { return }
             self.reader.reload()
-            if self.chat.onScreen { self.chat.showMemoryBanner() } else { self.chat.reloadIfIdle() }
+            self.chat.reloadIfIdle()
         }
         pressure.resume()
         memoryPressure = pressure
+
+        // A G-Chat saját memóriája: ha magas, háttérben újratölt, látható ablakban csak a címsor jelez.
+        Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            let high = memoryFootprintMB([self.chat.webView, self.reader.webView]) > highMemoryMB
+            if high, self.chat.reloadIfIdle() { return }
+            self.chat.showMemoryWarning(high)
+        }
 
         Timer.scheduledTimer(withTimeInterval: 10 * 60, repeats: true) { [weak self] _ in
             guard let self, let since = self.backgroundSince,

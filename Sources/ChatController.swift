@@ -102,6 +102,18 @@ document.documentElement.appendChild(document.createElement('style')).textConten
   '[jsname="CmABtb"] { content-visibility: visible !important; }';
 """#
 
+/// A G-Chat saját memóriája MB-ban: az app és a megadott web viewk tartalomfolyamatainak rezidens mérete.
+/// (A pontosabb phys_footprint-et a sandbox más folyamatra nem engedi lekérdezni, a PROC_PIDTASKINFO-t igen.)
+func memoryFootprintMB(_ webViews: [WKWebView]) -> UInt64 {
+    // shortcut: a _webProcessIdentifier privát WebKit kulcs; ha egyszer eltűnik, csak az app saját folyamata számít.
+    let pids = [getpid()] + webViews.compactMap { ($0.value(forKey: "_webProcessIdentifier") as? NSNumber)?.int32Value }
+    return pids.reduce(0) { sum, pid in
+        var info = proc_taskinfo()
+        let size = Int32(MemoryLayout<proc_taskinfo>.size)
+        return sum + (proc_pidinfo(pid, PROC_PIDTASKINFO, 0, &info, size) == size ? info.pti_resident_size >> 20 : 0)
+    }
+}
+
 /// WKWebView, amely megnyitás előtt átadja a jobbklikk-menüt a vezérlőnek.
 final class ChatWebView: WKWebView {
     var onContextMenu: ((NSMenu) -> Void)?
@@ -117,8 +129,9 @@ final class ChatController: NSObject, NSWindowDelegate, WKNavigationDelegate, WK
 
     let window: NSWindow
     let webView: ChatWebView
-    /// Vékony sáv az ablak tetején: magas memóriahasználat, újraindítás gombbal (látható ablakot nem töltünk újra magától).
-    private let memoryBanner: NSStackView
+    /// A címsor jobb szélén: Újraindítás gomb, előtte felirat, ha a G-Chat memóriája magas (látható ablakot nem töltünk újra magától).
+    private let memoryBanner = NSTitlebarAccessoryViewController()
+    private let memoryLabel = NSTextField(labelWithString: "Magas memóriahasználat")
     private var popups: [NSWindow] = []
     private var notificationFrames: [String: WKFrameInfo] = [:]
     private var downloadDestinations: [ObjectIdentifier: URL] = [:]
@@ -144,21 +157,18 @@ final class ChatController: NSObject, NSWindowDelegate, WKNavigationDelegate, WK
                           backing: .buffered, defer: false)
         window.title = "Google Chat"
         window.isReleasedWhenClosed = false
-        let label = NSTextField(labelWithString: "Magas memóriahasználat")
-        label.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        memoryLabel.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        memoryLabel.isHidden = true
         let restart = NSButton(title: "Újraindítás", target: nil, action: #selector(reload))
         restart.controlSize = .small
         restart.bezelStyle = .rounded
-        memoryBanner = NSStackView(views: [label, restart])
-        memoryBanner.edgeInsets = NSEdgeInsets(top: 2, left: 10, bottom: 2, right: 10)
-        memoryBanner.wantsLayer = true
-        memoryBanner.layer?.backgroundColor = NSColor.systemYellow.withAlphaComponent(0.25).cgColor
-        memoryBanner.isHidden = true
-        let content = NSStackView(views: [memoryBanner, webView])
-        content.orientation = .vertical
-        content.alignment = .width
-        content.spacing = 0
-        window.contentView = content
+        let bannerView = NSStackView(views: [memoryLabel, restart])
+        bannerView.edgeInsets = NSEdgeInsets(top: 0, left: 0, bottom: 0, right: 8)
+        bannerView.frame.size = bannerView.fittingSize
+        memoryBanner.view = bannerView
+        memoryBanner.layoutAttribute = .trailing
+        window.addTitlebarAccessoryViewController(memoryBanner)
+        window.contentView = webView
         window.center()
         window.setFrameAutosaveName("GoogleChatMain")
 
@@ -228,10 +238,14 @@ final class ChatController: NSObject, NSWindowDelegate, WKNavigationDelegate, WK
     /// Az ablak (akár részben) látszik a képernyőn, fókusztól függetlenül.
     var onScreen: Bool { window.occlusionState.contains(.visible) }
 
-    func showMemoryBanner() { memoryBanner.isHidden = false }
+    func showMemoryWarning(_ show: Bool) {
+        guard memoryLabel.isHidden == show else { return }
+        memoryLabel.isHidden = !show
+        memoryBanner.view.frame.size = memoryBanner.view.fittingSize
+    }
 
     @objc func reload() {
-        memoryBanner.isHidden = true
+        showMemoryWarning(false)
         if webView.url == nil { webView.load(URLRequest(url: Self.homeURL)) } else { webView.reload() }
     }
 
