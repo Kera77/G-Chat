@@ -3,6 +3,8 @@ import Foundation
 /// Mely URL-ek maradnak az appban, és melyek mennek a rendszer böngészőjébe.
 enum Links {
     static let internalDomains = ["google.com", "gstatic.com", "googleusercontent.com"]
+    /// Csak ezek nyílnak az appban; minden más link (Docs, Drive, Meet, google.com is) a rendszer böngészőjébe megy.
+    static let appHosts = ["chat.google.com", "mail.google.com", "accounts.google.com", "googleusercontent.com"]
     /// Céges SSO-szolgáltatók, amelyek a bejelentkezési folyamatban felugró ablakban nyílnak.
     static let ssoDomains = [
         "microsoftonline.com", "microsoft.com", "live.com", "windows.net",
@@ -16,7 +18,7 @@ enum Links {
     }
 
     static func isInApp(_ url: URL) -> Bool {
-        matches(url, internalDomains) || matches(url, ssoDomains)
+        matches(url, appHosts) || matches(url, ssoDomains)
     }
 
     static func isWeb(_ url: URL) -> Bool {

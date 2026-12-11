@@ -84,15 +84,38 @@ private let sendJumpFix = #"""
 })();
 """#
 
+/// Jobbklikknél a kurzor alatti kép címét elküldi a natív oldalnak (a saját Kép másolása / letöltése menühöz).
+private let contextImageProbe = #"""
+addEventListener('contextmenu', (e) => {
+  const h = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.gchatNotify;
+  if (!h) return;
+  const img = (e.target.closest && e.target.closest('img'))
+    || document.elementsFromPoint(e.clientX, e.clientY).find((el) => el.tagName === 'IMG');
+  h.postMessage({ type: 'contextImage', id: '', src: img ? (img.currentSrc || img.src || '') : '' });
+}, true);
+"""#
+
+/// WKWebView, amely megnyitás előtt átadja a jobbklikk-menüt a vezérlőnek.
+final class ChatWebView: WKWebView {
+    var onContextMenu: ((NSMenu) -> Void)?
+    override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
+        super.willOpenMenu(menu, with: event)
+        onContextMenu?(menu)
+    }
+}
+
 final class ChatController: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate,
                             WKScriptMessageHandler, WKDownloadDelegate {
     static let homeURL = URL(string: "https://chat.google.com/")!
 
     let window: NSWindow
-    let webView: WKWebView
+    let webView: ChatWebView
     private var popups: [NSWindow] = []
     private var notificationFrames: [String: WKFrameInfo] = [:]
     private var downloadDestinations: [ObjectIdentifier: URL] = [:]
+    /// Vágólapra szánt képletöltések (ideiglenes fájlba mennek, nem a Letöltések mappába).
+    private var clipboardDownloads: Set<ObjectIdentifier> = []
+    private var contextImage: URL?
     private var titleObservation: NSKeyValueObservation?
     /// Ha az oldal a Badging API-t használja, az a pontos szám; a címből olvasás csak tartalék.
     private var usesAppBadge = false
@@ -103,7 +126,7 @@ final class ChatController: NSObject, NSWindowDelegate, WKNavigationDelegate, WK
         config.applicationNameForUserAgent = Self.applicationName
         config.mediaTypesRequiringUserActionForPlayback = []
         config.preferences.javaScriptCanOpenWindowsAutomatically = true
-        webView = WKWebView(frame: .zero, configuration: config)
+        webView = ChatWebView(frame: .zero, configuration: config)
         webView.allowsBackForwardNavigationGestures = true
         webView.allowsMagnification = true
 
@@ -123,6 +146,7 @@ final class ChatController: NSObject, NSWindowDelegate, WKNavigationDelegate, WK
         webView.navigationDelegate = self
         webView.uiDelegate = self
         window.delegate = self
+        webView.onContextMenu = { [weak self] in self?.addImageItems(to: $0) }
         applyPageFixes()
 
         // Az ablak címe az oldalé, mint a Safari web appnál (a Wingmate cím alapján találja meg az ablakot).
@@ -158,6 +182,7 @@ final class ChatController: NSObject, NSWindowDelegate, WKNavigationDelegate, WK
         let ucc = webView.configuration.userContentController
         ucc.removeAllUserScripts()
         ucc.addUserScript(WKUserScript(source: notificationShim, injectionTime: .atDocumentStart, forMainFrameOnly: false))
+        ucc.addUserScript(WKUserScript(source: contextImageProbe, injectionTime: .atDocumentStart, forMainFrameOnly: false))
         let flag = "window.__gchatFixJump = \(Settings.fixSendJump);"
         ucc.addUserScript(WKUserScript(source: flag + sendJumpFix, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         webView.evaluateJavaScript(flag + sendJumpFix, in: nil, in: .page)
@@ -207,6 +232,10 @@ final class ChatController: NSObject, NSWindowDelegate, WKNavigationDelegate, WK
     func userContentController(_ ucc: WKUserContentController, didReceive message: WKScriptMessage) {
         guard let body = message.body as? [String: Any], let id = body["id"] as? String,
               let type = body["type"] as? String else { return }
+        if type == "contextImage" {
+            contextImage = (body["src"] as? String).flatMap(URL.init(string:))
+            return
+        }
         let center = UNUserNotificationCenter.current()
         if type == "badge" {
             let count = body["count"] as? Int ?? 0
@@ -253,6 +282,12 @@ final class ChatController: NSObject, NSWindowDelegate, WKNavigationDelegate, WK
         }
         if let target = Links.redirectTarget(url) {
             openExternally(target)
+            closeIfEmptyPopup(wv)
+            return decisionHandler(.cancel)
+        }
+        // Szkriptből nyitott üres ablak, amely utólag kap külső címet: az is a böngészőbe megy.
+        if wv !== webView, wv.backForwardList.currentItem == nil, Links.isWeb(url), !Links.isInApp(url) {
+            openExternally(url)
             closeIfEmptyPopup(wv)
             return decisionHandler(.cancel)
         }
@@ -360,10 +395,49 @@ final class ChatController: NSObject, NSWindowDelegate, WKNavigationDelegate, WK
         decisionHandler(trusted ? .grant : .prompt)
     }
 
+    // MARK: Kép a jobbklikk-menüből
+
+    /// A WebKit saját „Kép letöltése” / „Kép másolása” pontja az appban nem működik: sajátra cseréljük.
+    private func addImageItems(to menu: NSMenu) {
+        guard let src = contextImage else { return }
+        contextImage = nil
+        let ours: Set<String> = ["WKMenuItemIdentifierCopyImage", "WKMenuItemIdentifierDownloadImage"]  // a WebKit menüpont-azonosítói (macOS-en nincs rájuk konstans)
+        let at = menu.items.firstIndex { ours.contains($0.identifier?.rawValue ?? "") }
+        menu.items.filter { ours.contains($0.identifier?.rawValue ?? "") }.forEach(menu.removeItem)
+        var i = at ?? 0
+        if at == nil, !menu.items.isEmpty { menu.insertItem(.separator(), at: 0) }
+        for (title, action) in [("Kép másolása", #selector(copyImage(_:))), ("Kép letöltése", #selector(downloadImage(_:)))] {
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+            item.target = self
+            item.representedObject = src
+            menu.insertItem(item, at: i)
+            i += 1
+        }
+    }
+
+    // shortcut: a blob:/data: képek is a WebKit letöltésén mennek át; ha ott elakadnak, JS-ből kell kiolvasni.
+    @objc private func copyImage(_ sender: NSMenuItem) { fetchImage(sender, toClipboard: true) }
+    @objc private func downloadImage(_ sender: NSMenuItem) { fetchImage(sender, toClipboard: false) }
+
+    /// A web view letöltésével kéri le, így a Google-sütik is mennek vele.
+    private func fetchImage(_ sender: NSMenuItem, toClipboard: Bool) {
+        guard let url = sender.representedObject as? URL else { return }
+        webView.startDownload(using: URLRequest(url: url)) { [weak self] download in
+            guard let self else { return }
+            download.delegate = self
+            if toClipboard { self.clipboardDownloads.insert(ObjectIdentifier(download)) }
+        }
+    }
+
     // MARK: Letöltés
 
     func download(_ download: WKDownload, decideDestinationUsing response: URLResponse,
                   suggestedFilename: String, completionHandler: @escaping (URL?) -> Void) {
+        if clipboardDownloads.contains(ObjectIdentifier(download)) {
+            let dest = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            downloadDestinations[ObjectIdentifier(download)] = dest
+            return completionHandler(dest)
+        }
         let dir = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0]
         var name = (suggestedFilename as NSString).lastPathComponent  // ne lehessen kilépni a mappából
         if name.isEmpty || name.hasPrefix(".") { name = "letoltes" + name }
@@ -380,6 +454,13 @@ final class ChatController: NSObject, NSWindowDelegate, WKNavigationDelegate, WK
 
     func downloadDidFinish(_ download: WKDownload) {
         guard let dest = downloadDestinations.removeValue(forKey: ObjectIdentifier(download)) else { return }
+        if clipboardDownloads.remove(ObjectIdentifier(download)) != nil {
+            defer { try? FileManager.default.removeItem(at: dest) }
+            guard let image = NSImage(contentsOf: dest) else { return NSSound.beep() }
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.writeObjects([image])
+            return
+        }
         let content = UNMutableNotificationContent()
         content.title = "Letöltés kész"
         content.body = dest.lastPathComponent
@@ -388,6 +469,7 @@ final class ChatController: NSObject, NSWindowDelegate, WKNavigationDelegate, WK
 
     func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
         downloadDestinations[ObjectIdentifier(download)] = nil
+        clipboardDownloads.remove(ObjectIdentifier(download))
         NSSound.beep()
     }
 }
