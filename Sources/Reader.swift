@@ -47,6 +47,9 @@ private let readerScript = #"""
     window.webkitAudioContext = Silent;
   }
 
+  // A letiltott képek hibáját az oldal ne lássa: újra beállítaná a címüket, és végtelen körben egy processzormagot használna.
+  addEventListener('error', (e) => { if (e.target instanceof HTMLImageElement) e.stopImmediatePropagation(); }, true);
+
   // Olvasottnak jelölés csak engedéllyel.
   const nativeFetch = window.fetch;
   if (nativeFetch) {
