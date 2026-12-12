@@ -1,10 +1,10 @@
 import AppKit
 import UserNotifications
 
-/// Ennyi idő háttérben töltés után az oldal újratöltődik (memória felszabadítása), ha nincs aktív hívás.
-let backgroundReloadInterval: TimeInterval = 4 * 60 * 60
-/// E fölött (MB) a G-Chat memóriája magasnak számít: háttérben újratölt, látható ablakban jelzést mutat.
-let highMemoryMB: UInt64 = 3072
+/// Ennyi idő háttérben töltés után az oldal újratöltődik (memória felszabadítása), ha közben sehol nem látszik (ChatController.reloadIfIdle).
+let backgroundReloadInterval: TimeInterval = 60 * 60
+/// E fölött (MB) a főablak memóriája magasnak számít: háttérben újratölt, látható ablakban jelzést mutat.
+let highMemoryMB: UInt64 = 1536
 
 final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
     var chat: ChatController!
@@ -48,18 +48,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         pressure.resume()
         memoryPressure = pressure
 
-        // A G-Chat saját memóriája: ha magas, háttérben újratölt, látható ablakban csak a címsor jelez.
+        // A főablak memóriája: ha magas, háttérben újratölt, látható ablakban csak a címsor jelez.
         Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
             guard let self else { return }
-            let high = memoryFootprintMB([self.chat.webView, self.reader.webView]) > highMemoryMB
-            if high, self.chat.reloadIfIdle() { return }
+            let high = self.chat.webView.memoryFootprintMB ?? 0 > highMemoryMB
             self.chat.showMemoryWarning(high)
+            if high { self.chat.reloadIfIdle() }
         }
 
         Timer.scheduledTimer(withTimeInterval: 10 * 60, repeats: true) { [weak self] _ in
             guard let self, let since = self.backgroundSince,
                   Date().timeIntervalSince(since) >= backgroundReloadInterval else { return }
-            if self.chat.reloadIfIdle() { self.backgroundSince = Date() }
+            self.chat.reloadIfIdle { [weak self] in self?.backgroundSince = Date() }
         }
     }
 

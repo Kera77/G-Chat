@@ -102,15 +102,32 @@ document.documentElement.appendChild(document.createElement('style')).textConten
   '[jsname="CmABtb"] { content-visibility: visible !important; }';
 """#
 
-/// A G-Chat saját memóriája MB-ban: az app és a megadott web viewk tartalomfolyamatainak rezidens mérete.
-/// (A pontosabb phys_footprint-et a sandbox más folyamatra nem engedi lekérdezni, a PROC_PIDTASKINFO-t igen.)
-func memoryFootprintMB(_ webViews: [WKWebView]) -> UInt64 {
-    // shortcut: a _webProcessIdentifier privát WebKit kulcs; ha egyszer eltűnik, csak az app saját folyamata számít.
-    let pids = [getpid()] + webViews.compactMap { ($0.value(forKey: "_webProcessIdentifier") as? NSNumber)?.int32Value }
-    return pids.reduce(0) { sum, pid in
-        var info = proc_taskinfo()
-        let size = Int32(MemoryLayout<proc_taskinfo>.size)
-        return sum + (proc_pidinfo(pid, PROC_PIDTASKINFO, 0, &info, size) == size ? info.pti_resident_size >> 20 : 0)
+/// Van-e elküldetlen szöveg valamelyik üzenetmezőben.
+private let hasDraftJS = #"""
+[...document.querySelectorAll('[role=textbox][contenteditable=true]')].some((el) => el.innerText.replace(/[\s\u200b\ufeff]/g, '') !== '')
+"""#
+
+extension WKWebView {
+    /// Az oldal webfolyamatának valós memóriája MB-ban, a tömörített és lemezre tett résszel együtt.
+    /// shortcut: privát WebKit-hívások (a sandbox mást nem enged); ha eltűnnek, nil, és nincs memóriajelzés.
+    var memoryFootprintMB: UInt64? {
+        let list = Selector(("_webContentProcessInfo")), footprint = "physicalFootprint"
+        let pool = WKProcessPool.self as AnyObject
+        guard responds(to: Selector(("_webProcessIdentifier"))), pool.responds(to: list),
+              let pid = value(forKey: "_webProcessIdentifier") as? NSNumber,
+              let all = pool.perform(list)?.takeUnretainedValue() as? [NSObject],
+              let info = all.first(where: {
+                  $0.responds(to: Selector(("pid"))) && $0.value(forKey: "pid") as? NSNumber == pid
+              }), info.responds(to: Selector((footprint))) else { return nil }
+        return (info.value(forKey: footprint) as? NSNumber).map { $0.uint64Value >> 20 }
+    }
+
+    /// Új webfolyamatban tölti újra az oldalt: a sima reload() ugyanabban a folyamatban marad, és a memóriát nem adja vissza.
+    /// A betöltést a webViewWebContentProcessDidTerminate indítja.
+    /// shortcut: privát WebKit-hívás; ha eltűnik, sima újratöltés.
+    func reloadInFreshProcess() {
+        let kill = Selector(("_killWebContentProcessAndResetState"))
+        if responds(to: kill) { perform(kill) } else { reload() }
     }
 }
 
@@ -235,8 +252,12 @@ final class ChatController: NSObject, NSWindowDelegate, WKNavigationDelegate, WK
         webView.cameraCaptureState != .none || webView.microphoneCaptureState != .none
     }
 
-    /// Az ablak (akár részben) látszik a képernyőn, fókusztól függetlenül.
-    var onScreen: Bool { window.occlusionState.contains(.visible) }
+    /// Az ablak olyan Space-en van, amely most valamelyik monitoron látszik (akkor is, ha más ablak takarja).
+    var onScreen: Bool {
+        guard let id = CGWindowID(exactly: window.windowNumber),
+              let info = CGWindowListCopyWindowInfo(.optionIncludingWindow, id) as? [[String: Any]] else { return false }
+        return info.first?[kCGWindowIsOnscreen as String] as? Bool ?? false
+    }
 
     func showMemoryWarning(_ show: Bool) {
         guard memoryLabel.isHidden == show else { return }
@@ -246,14 +267,26 @@ final class ChatController: NSObject, NSWindowDelegate, WKNavigationDelegate, WK
 
     @objc func reload() {
         showMemoryWarning(false)
-        if webView.url == nil { webView.load(URLRequest(url: Self.homeURL)) } else { webView.reload() }
+        if webView.url == nil {
+            webView.load(URLRequest(url: Self.homeURL))
+        } else if popups.isEmpty {
+            webView.reloadInFreshProcess()
+        } else {
+            webView.reload()  // a felugró ablakok ugyanabban a folyamatban futnak, azok nem állhatnak le
+        }
     }
 
-    /// Újratölt, ha az ablak nem látszik és nincs aktív hívás / kamera / mikrofon. Visszaadja, hogy történt-e újratöltés.
-    @discardableResult func reloadIfIdle() -> Bool {
-        guard !inCall, !onScreen else { return false }
-        reload()
-        return true
+    private var isIdle: Bool { !inCall && !onScreen && popups.isEmpty }
+
+    /// Újratölt, ha az ablak egyik monitoron sem látszik, nincs hívás, felugró ablak vagy elküldetlen szöveg.
+    func reloadIfIdle(then done: @escaping () -> Void = {}) {
+        guard isIdle else { return }
+        webView.evaluateJavaScript(hasDraftJS) { [weak self] draft, _ in
+            guard let self, self.isIdle, draft as? Bool != true else { return }
+            log.info("main: reload in a fresh process, \(self.webView.memoryFootprintMB ?? 0) MB")
+            self.reload()
+            done()
+        }
     }
 
     @objc func zoomIn() { webView.pageZoom = min(webView.pageZoom + 0.1, 3) }
