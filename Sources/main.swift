@@ -3,10 +3,9 @@ import UserNotifications
 
 /// Ennyi idő háttérben töltés után az oldal újratöltődik (memória felszabadítása), ha közben sehol nem látszik (ChatController.reloadIfIdle).
 let backgroundReloadInterval: TimeInterval = 60 * 60
-/// E fölött (MB) a főablak memóriája magasnak számít: háttérben újratölt, látható ablakban jelzést mutat.
-let highMemoryMB: UInt64 = 1536
-/// Memóriaszűkében az olvasó csak e fölött (MB) töltődik újra: frissen is kb. 900 MB, azon nem lehet spórolni.
-let pressureReloadMB: UInt64 = 1200
+/// E fölött (MB) egy oldal memóriája magasnak számít: a főablak háttérben újratölt, láthatóan jelzést mutat; az olvasó
+/// memóriaszűkében tölt újra. Egy egészséges oldal 900–1550 MB között ingadozik, a határ legyen fölötte.
+let highMemoryMB: UInt64 = 2048
 
 final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
     var chat: ChatController!
@@ -46,7 +45,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             guard let self else { return }
             let reader = self.reader.webView.memoryFootprintMB ?? 0, main = self.chat.webView.memoryFootprintMB ?? 0
             log.notice("memory pressure: reader \(reader) MB, main \(main) MB")
-            if reader > pressureReloadMB { self.reader.reload() }
+            if reader > highMemoryMB { self.reader.reload() }
         }
         pressure.resume()
         memoryPressure = pressure
