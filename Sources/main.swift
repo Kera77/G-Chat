@@ -5,7 +5,7 @@ import UserNotifications
 let backgroundReloadInterval: TimeInterval = 60 * 60
 /// E fölött (MB) a főablak memóriája magasnak számít: háttérben újratölt, látható ablakban jelzést mutat.
 let highMemoryMB: UInt64 = 1536
-/// Memóriaszűkében csak az ennél (MB) nagyobbra hízott oldal töltődik újra: egy friss oldal is kb. 900 MB, azon nem lehet spórolni.
+/// Memóriaszűkében az olvasó csak e fölött (MB) töltődik újra: frissen is kb. 900 MB, azon nem lehet spórolni.
 let pressureReloadMB: UInt64 = 1200
 
 final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
@@ -40,14 +40,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             self?.chat.reloadIfIdle()
             self?.reader.reload()
         }
-        // Memóriaszűkében a meghízott láthatatlan olvasó azonnal, a meghízott főablak csak nem látható állapotban és hívás nélkül töltődik újra.
+        // Memóriaszűkében a meghízott láthatatlan olvasó azonnal újratölt; a főablakot a lenti percenkénti ellenőrzés kezeli.
         let pressure = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
         pressure.setEventHandler { [weak self] in
             guard let self else { return }
             let reader = self.reader.webView.memoryFootprintMB ?? 0, main = self.chat.webView.memoryFootprintMB ?? 0
             log.notice("memory pressure: reader \(reader) MB, main \(main) MB")
             if reader > pressureReloadMB { self.reader.reload() }
-            if main > pressureReloadMB { self.chat.reloadIfIdle() }
         }
         pressure.resume()
         memoryPressure = pressure
