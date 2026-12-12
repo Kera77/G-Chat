@@ -6,7 +6,7 @@ import os
 let log = Logger(subsystem: "local.gchat", category: "app")
 
 /// A web Notification API-t natív értesítésre cserélő shim (a WKWebView nem támogatja a web értesítéseket).
-private let notificationShim = #"""
+let notificationShim = #"""
 (() => {
   const h = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.gchatNotify;
   if (!h) return;
@@ -103,7 +103,7 @@ document.documentElement.appendChild(document.createElement('style')).textConten
 """#
 
 /// Van-e elküldetlen szöveg valamelyik üzenetmezőben.
-private let hasDraftJS = #"""
+let hasDraftJS = #"""
 [...document.querySelectorAll('[role=textbox][contenteditable=true]')].some((el) => el.innerText.replace(/[\s\u200b\ufeff]/g, '') !== '')
 """#
 
@@ -155,6 +155,12 @@ final class ChatController: NSObject, NSWindowDelegate, WKNavigationDelegate, WK
     /// Vágólapra szánt képletöltések (ideiglenes fájlba mennek, nem a Letöltések mappába).
     private var clipboardDownloads: Set<ObjectIdentifier> = []
     private var contextImage: URL?
+    /// Alszik: a webfolyamat leállítva, az értesítéseket és a Dock-számot addig az olvasó ablak adja.
+    private var asleep = false
+    /// Leálláskor a web view elfelejti a címét; ébredéskor ezt tölti vissza.
+    private var sleepingURL: URL?
+    /// Az ablak kis méretre váltott vagy visszajött.
+    var onMiniaturizeChange: (() -> Void)?
     private var titleObservation: NSKeyValueObservation?
     /// Ha az oldal a Badging API-t használja, az a pontos szám; a címből olvasás csak tartalék.
     private var usesAppBadge = false
@@ -205,7 +211,7 @@ final class ChatController: NSObject, NSWindowDelegate, WKNavigationDelegate, WK
             guard let self else { return }
             let title = wv.title ?? ""
             self.window.title = title.isEmpty ? "Google Chat" : title
-            if !self.usesAppBadge { DockBadge.set(Self.unreadCount(in: title)) }
+            if !self.usesAppBadge, !self.asleep { DockBadge.set(Self.unreadCount(in: title)) }
         }
         webView.load(URLRequest(url: Self.homeURL))
     }
@@ -276,18 +282,58 @@ final class ChatController: NSObject, NSWindowDelegate, WKNavigationDelegate, WK
         }
     }
 
-    private var isIdle: Bool { !inCall && !onScreen && popups.isEmpty }
+    private var isIdle: Bool { !asleep && !inCall && !onScreen && popups.isEmpty }
 
     /// Újratölt, ha az ablak egyik monitoron sem látszik, nincs hívás, felugró ablak vagy elküldetlen szöveg.
     func reloadIfIdle(then done: @escaping () -> Void = {}) {
-        guard isIdle else { return }
-        webView.evaluateJavaScript(hasDraftJS) { [weak self] draft, _ in
-            guard let self, self.isIdle, draft as? Bool != true else { return }
+        whenIdle { [weak self] in
+            guard let self else { return }
             log.info("main: reload in a fresh process, \(self.webView.memoryFootprintMB ?? 0) MB")
             self.reload()
             done()
         }
     }
+
+    private func whenIdle(_ action: @escaping () -> Void) {
+        guard isIdle else { return }
+        webView.evaluateJavaScript(hasDraftJS) { [weak self] draft, _ in
+            guard let self, self.isIdle, draft as? Bool != true else { return }
+            action()
+        }
+    }
+
+    /// Kis méretben és másik app mögött az oldalra nincs szükség. Aktív appnál kell: a Wingmate ilyenkor a főablakban nyit meg beszélgetést.
+    var wantsSleep: Bool { window.isMiniaturized && !NSApp.isActive }
+
+    /// Leállítja a webfolyamatot, ha nincs hívás, felugró ablak vagy elküldetlen szöveg.
+    /// shortcut: privát WebKit-hívás; ha eltűnik, az oldal nem alszik el, minden más működik tovább.
+    func sleepIfIdle() {
+        let kill = Selector(("_killWebContentProcessAndResetState"))
+        guard webView.responds(to: kill) else { return }
+        whenIdle { [weak self] in
+            guard let self, self.wantsSleep else { return }
+            log.info("main: asleep, freed \(self.webView.memoryFootprintMB ?? 0) MB")
+            self.asleep = true
+            self.sleepingURL = self.webView.url
+            self.showMemoryWarning(false)
+            self.webView.perform(kill)
+        }
+    }
+
+    /// Ugyanazt az oldalt tölti vissza, amelyiken elaludt.
+    func wake() {
+        guard asleep else { return }
+        log.info("main: awake")
+        open(sleepingURL ?? Self.homeURL)
+    }
+
+    func open(_ url: URL) {
+        asleep = false
+        webView.load(URLRequest(url: url))
+    }
+
+    func windowDidMiniaturize(_ notification: Notification) { onMiniaturizeChange?() }
+    func windowDidDeminiaturize(_ notification: Notification) { onMiniaturizeChange?() }
 
     @objc func zoomIn() { webView.pageZoom = min(webView.pageZoom + 0.1, 3) }
     @objc func zoomOut() { webView.pageZoom = max(webView.pageZoom - 0.1, 0.5) }
@@ -338,7 +384,17 @@ final class ChatController: NSObject, NSWindowDelegate, WKNavigationDelegate, WK
     func notificationClicked(id: String) {
         guard let literal = try? String(data: JSONEncoder().encode(id), encoding: .utf8) else { return }
         let js = "window.__gchatNotifClick && window.__gchatNotifClick(\(literal))"
-        webView.evaluateJavaScript(js, in: notificationFrames.removeValue(forKey: id), in: .page)
+        let frame = notificationFrames.removeValue(forKey: id)
+        guard let reader = frame?.webView, reader !== webView else {
+            return webView.evaluateJavaScript(js, in: frame, in: .page)
+        }
+        // Alvás közben az olvasó ablak küldte: ott ugrik a beszélgetésre, a címét a főablak nyitja meg, az olvasó visszamegy a Kezdőlapra.
+        reader.evaluateJavaScript(js, in: frame, in: .page)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+            guard let self, let url = reader.url, url.path.contains("/app/"), !url.path.hasSuffix("/home") else { return }
+            self.open(url)
+            reader.load(URLRequest(url: Self.homeURL))
+        }
     }
 
     // MARK: Navigáció
@@ -411,6 +467,7 @@ final class ChatController: NSObject, NSWindowDelegate, WKNavigationDelegate, WK
     }
 
     func webViewWebContentProcessDidTerminate(_ wv: WKWebView) {
+        if wv === webView, asleep { return }
         wv.reload()
     }
 

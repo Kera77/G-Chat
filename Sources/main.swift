@@ -17,9 +17,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         chat = ChatController()
-        reader = ReaderController(applicationName: ChatController.applicationName)
+        reader = ReaderController(applicationName: ChatController.applicationName, notificationHandler: chat)
         settings = SettingsWindowController(chat: chat)
         NSApp.mainMenu = makeMenu()
+        chat.onMiniaturizeChange = { [weak self] in self?.updateSleep() }
         chat.show()
 
         let center = UNUserNotificationCenter.current()
@@ -31,9 +32,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         let nc = NotificationCenter.default
         nc.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
             self?.backgroundSince = Date()
+            self?.updateSleep()
         }
         nc.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
             self?.backgroundSince = nil
+            self?.updateSleep()
         }
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
             self?.chat.reloadIfIdle()
@@ -56,6 +59,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             let high = self.chat.webView.memoryFootprintMB ?? 0 > highMemoryMB
             self.chat.showMemoryWarning(high)
             if high { self.chat.reloadIfIdle() }
+            self.updateSleep()
+            // Csak itt adja vissza, nem ébredéskor azonnal: a rákattintott értesítés az olvasó oldalán él.
+            if !self.chat.wantsSleep { self.reader.setForwarding(false) }
         }
 
         Timer.scheduledTimer(withTimeInterval: 10 * 60, repeats: true) { [weak self] _ in
@@ -65,11 +71,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         }
     }
 
+    /// Kis méretben az olvasó átveszi az értesítéseket, és ha már betöltött (a percenkénti hívásnál), a főablak webfolyamata leáll.
+    private func updateSleep() {
+        guard chat.wantsSleep else { return chat.wake() }
+        reader.setForwarding(true)
+        if reader.isForwarding { chat.sleepIfIdle() }
+    }
+
     /// Kívülről megnyitott link (pl. a Wingmate egy beszélgetésre ugrik): Google-címet a főablakban nyit meg.
     func application(_ application: NSApplication, open urls: [URL]) {
         for url in urls {
             if Links.isWeb(url), Links.matches(url, ["google.com"]) {
-                chat.webView.load(URLRequest(url: url))
+                chat.open(url)
                 chat.show()
             } else if Links.isWeb(url) {
                 NSWorkspace.shared.open(url)

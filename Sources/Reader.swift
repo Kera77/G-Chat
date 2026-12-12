@@ -2,7 +2,7 @@ import AppKit
 import WebKit
 
 /// A Wingmate olvasó ablakának szkriptje (minden keretben, a betöltés elején):
-/// - nincs értesítés, Dock-szám és hang (azt a főablak adja);
+/// - nincs hang; értesítés és Dock-szám csak akkor, amikor a főablak alszik (`__wmQuiet` hamis, setForwarding);
 /// - az olvasottnak jelölő hívások (`/u/0/api/mark_group_readstate` és társai) nem mennek ki, csak a „Wingmate allow read” gomb után
 ///   8 mp-ig; a gomb az aktuális beszélgetés utoljára visszatartott hívását is elküldi;
 /// - ha volt visszatartott hívás, a Kezdőlapon 10 mp nyugalom után újratölt, hogy a lista a Google
@@ -22,19 +22,21 @@ private let readerScript = #"""
   const where = () => { try { return root.location.pathname; } catch (e) { return ''; } };
   const hold = (request) => { wm.blocked.set(where(), request); wm.dirty = true; log('held ' + pathOf(request.url)); };
 
-  // Értesítés, Dock-szám, hang: csak a főablak.
-  class Quiet extends EventTarget {
-    close() {}
-    static get permission() { return 'denied'; }
-    static requestPermission(cb) { if (cb) cb('denied'); return Promise.resolve('denied'); }
+  // Értesítés, Dock-szám: csak a főablak, amíg nem alszik.
+  if (window.__wmQuiet) {
+    class Quiet extends EventTarget {
+      close() {}
+      static get permission() { return 'denied'; }
+      static requestPermission(cb) { if (cb) cb('denied'); return Promise.resolve('denied'); }
+    }
+    window.Notification = Quiet;
+    if (window.ServiceWorkerRegistration) {
+      ServiceWorkerRegistration.prototype.showNotification = () => Promise.resolve();
+      ServiceWorkerRegistration.prototype.getNotifications = () => Promise.resolve([]);
+    }
+    navigator.setAppBadge = () => Promise.resolve();
+    navigator.clearAppBadge = () => Promise.resolve();
   }
-  window.Notification = Quiet;
-  if (window.ServiceWorkerRegistration) {
-    ServiceWorkerRegistration.prototype.showNotification = () => Promise.resolve();
-    ServiceWorkerRegistration.prototype.getNotifications = () => Promise.resolve([]);
-  }
-  navigator.setAppBadge = () => Promise.resolve();
-  navigator.clearAppBadge = () => Promise.resolve();
   const play = HTMLMediaElement.prototype.play;
   HTMLMediaElement.prototype.play = function () { this.muted = true; return play.apply(this, arguments); };
   const AC = window.AudioContext || window.webkitAudioContext;
@@ -146,15 +148,15 @@ final class ReaderController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
     let webView: WKWebView
     /// Mikor indult a mostani webfolyamat: óránként cseréljük, mert az oldal memóriája órák alatt GB-okra hízik.
     private var processStarted = Date()
+    /// Mióta küldi az olvasó az értesítéseket és a Dock-számot a főablak helyett; nil, ha nem küldi.
+    private var forwardingSince: Date?
 
-    init(applicationName: String) {
+    init(applicationName: String, notificationHandler: WKScriptMessageHandler) {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .default()
         config.applicationNameForUserAgent = applicationName
         // A láthatatlan ablakban se lassuljon le az oldal.
         config.preferences.inactiveSchedulingPolicy = .none
-        config.userContentController.addUserScript(
-            WKUserScript(source: readerScript, injectionTime: .atDocumentStart, forMainFrameOnly: false))
 
         let frame = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1100, height: 800)
         let rect = NSRect(x: frame.minX, y: frame.minY, width: min(1100, frame.width), height: min(800, frame.height))
@@ -175,6 +177,8 @@ final class ReaderController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
         super.init()
 
         config.userContentController.add(self, name: "wmReader")
+        config.userContentController.add(notificationHandler, name: "gchatNotify")
+        installScripts()
         webView.navigationDelegate = self
         webView.uiDelegate = self
         panel.orderFrontRegardless()
@@ -192,6 +196,41 @@ final class ReaderController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
 
     func reload() {
         if webView.url == nil { webView.load(URLRequest(url: ChatController.homeURL)) } else { webView.reloadInFreshProcess() }
+    }
+
+    private func installScripts() {
+        let ucc = webView.configuration.userContentController
+        ucc.removeAllUserScripts()
+        let forwarding = forwardingSince != nil
+        let source = (forwarding ? notificationShim : "") + "\nwindow.__wmQuiet = \(!forwarding);\n" + readerScript
+        ucc.addUserScript(WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: false))
+    }
+
+    /// Átveszi vagy visszaadja az értesítéseket. Az oldal betöltéskor kérdezi az engedélyt, ezért újra kell tölteni;
+    /// ha a Wingmate épp választ ír benne, most kimarad, a következő percenkénti hívás próbálja újra.
+    func setForwarding(_ on: Bool) {
+        guard on != (forwardingSince != nil) else { return }
+        webView.evaluateJavaScript(hasDraftJS) { [weak self] draft, _ in
+            guard let self, on != (self.forwardingSince != nil), draft as? Bool != true else { return }
+            log.info("reader: notifications \(on ? "on" : "off", privacy: .public)")
+            self.forwardingSince = on ? Date() : nil
+            self.installScripts()
+            self.webView.load(URLRequest(url: ChatController.homeURL))
+        }
+    }
+
+    /// Már betöltött az értesítő oldal: a főablak leállhat, nem marad ki üzenet.
+    var isForwarding: Bool {
+        guard let since = forwardingSince else { return false }
+        return !webView.isLoading && webView.url != nil && Date().timeIntervalSince(since) > 15
+    }
+
+    /// Hálózat nélkül (pl. ébredés után) ne maradjon üres: amíg a főablak alszik, csak innen jön értesítés.
+    func webView(_ wv: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        guard (error as NSError).domain == NSURLErrorDomain, (error as NSError).code != NSURLErrorCancelled else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 10) {
+            if !wv.isLoading { wv.load(URLRequest(url: ChatController.homeURL)) }
+        }
     }
 
     /// Csak útvonalak és állapot, üzenet soha.
